@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import ssl
 from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+import certifi
 
 
 DEFAULT_UA = (
@@ -27,8 +30,13 @@ def fetch_url(
     user_agent: str = DEFAULT_UA,
 ) -> FetchResult:
     req = Request(url, headers={"User-Agent": user_agent})
+    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
     try:
-        with urlopen(req, timeout=timeout) as resp:  # noqa: S310 - intentional URL fetch for OSINT
+        with urlopen(  # noqa: S310 - intentional URL fetch for OSINT
+            req,
+            timeout=timeout,
+            context=ssl_ctx,
+        ) as resp:
             status = getattr(resp, "status", None)
             ctype = resp.headers.get_content_type() if resp.headers else None
             body = resp.read(max_bytes + 1)

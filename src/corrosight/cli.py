@@ -32,6 +32,30 @@ def cmd_init(_: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ingest(args: argparse.Namespace) -> int:
+    """Record a local file as a ledger artifact (offline / air-gapped friendly)."""
+    console = Console()
+    base = Path(args.project) if args.project else _project_dir()
+    ledger = ProvenanceLedger(base / "ledger.jsonl")
+    src = Path(args.file).expanduser().resolve()
+    body = src.read_bytes()
+    if len(body) > args.max_bytes:
+        body = body[: args.max_bytes]
+    url = args.url or src.as_uri()
+    entry = ledger.append_artifact(url=url, body=body, max_store_bytes=args.max_store_bytes)
+    console.print("[bold]Ingested file into ledger[/bold]")
+    console.print_json(
+        data={
+            "entry_id": entry.entry_id,
+            "url": entry.url,
+            "content_sha256": entry.content_sha256,
+            "content_length": entry.content_length,
+            "source_path": str(src),
+        }
+    )
+    return 0
+
+
 def cmd_fetch(args: argparse.Namespace) -> int:
     console = Console()
     base = Path(args.project) if args.project else _project_dir()
@@ -161,6 +185,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("init", help="Create .corrosight/ ledger in the current directory")
     sp.set_defaults(func=cmd_init)
+
+    sp = sub.add_parser(
+        "ingest",
+        help="Record a local file as a ledger artifact (offline demo; no TLS required)",
+    )
+    sp.add_argument("--file", required=True, help="Path to a local file to hash and store")
+    sp.add_argument(
+        "--url",
+        default="",
+        help="Logical source URL/URI to store (defaults to file:// absolute URI)",
+    )
+    sp.add_argument("--max-bytes", type=int, default=1_000_000)
+    sp.add_argument("--max-store-bytes", type=int, default=512_000)
+    sp.add_argument("--project", type=str, default="")
+    sp.set_defaults(func=cmd_ingest)
 
     sp = sub.add_parser("fetch", help="Fetch a URL and append a tamper-evident ledger row")
     sp.add_argument("url")
