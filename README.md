@@ -2,62 +2,43 @@
 
 **Author:** [Md Rashedul Hasan](https://www.mdrashedulhasan.me) · **Repository:** [github.com/rashedhasan090/corrosight](https://github.com/rashedhasan090/corrosight)
 
-CorroSight is a small **evidence-first OSINT CLI**. It keeps a local, append-only **Provenance Ledger** where each row is **hash-chained** to the previous row, so you can detect tampering and force downstream “claims” to cite **real** ledger entries before you export a report.
+CorroSight is an **evidence-first penetration testing assistant**. It helps you run **authorized** web reconnaissance and **content discovery** while automatically building a **tamper-evident Provenance Ledger**: every HTTP response you record is hash-chained, so your notes and exports can be tied back to **primary artifacts** (response bodies, hashes, and metadata).
 
-This is **not** an autonomous penetration-testing agent.
+CorroSight is designed to make your testing workflow **more defensible and more repeatable**, not to replace human judgment, exploit development, or full-scope engagements.
 
 ---
 
 ## Table of contents
 
-- [Why CorroSight (vs. Strix-style agents)](#why-corrosight-vs-strix-style-agents)
-- [What is novel](#what-is-novel)
+- [What CorroSight does well](#what-corrosight-does-well)
+- [What CorroSight is not](#what-corrosight-is-not)
 - [Installation](#installation)
-- [5-minute tutorial (offline-safe)](#5-minute-tutorial-offline-safe)
+- [Quick start: penetration test workflow](#quick-start-penetration-test-workflow)
 - [Command reference](#command-reference)
-- [Workflow diagram](#workflow-diagram)
-- [Screenshots](#screenshots)
+- [Evidence model (ledger + exports)](#evidence-model-ledger--exports)
 - [Optional: OpenAI-assisted drafting](#optional-openai-assisted-drafting)
-- [HTTPS fetching notes (macOS / TLS)](#https-fetching-notes-macos--tls)
-- [Ethics and data handling](#ethics-and-data-handling)
+- [HTTPS / TLS notes (macOS)](#https--tls-notes-macos)
+- [Legal and ethics](#legal-and-ethics)
+- [Screenshots](#screenshots)
 - [Development and tests](#development-and-tests)
-- [Regenerating README images](#regenerating-readme-images)
 - [License](#license)
 
 ---
 
-## Why CorroSight (vs. Strix-style agents)
+## What CorroSight does well
 
-Tools like **[Strix](https://github.com/usestrix/strix)** focus on **autonomous offensive security testing**: dynamic validation, multi-agent collaboration, sandboxes, and exploitation-oriented workflows.
-
-CorroSight targets a different problem:
-
-| Topic | Strix-style agents | **CorroSight** |
-|------|--------------------|----------------|
-| Primary goal | Find and validate vulnerabilities | **Bind analysis to fetched evidence** |
-| Core artifact | PoC / vuln report | **Provenance Ledger + verified claims** |
-| Trust model | Runtime validation | **Hash chain + mandatory `ledger_refs`** |
-| LLM role | Drives hacking tasks | **Optional drafting**; verification still required |
-
-If you want “AI hackers breaking apps,” use Strix. If you want **receipts for OSINT**, use CorroSight.
-
-CorroSight is **not affiliated** with Strix and does **not** reuse Strix code.
+- **Content discovery with receipts**: probe common paths and store each response in the ledger with **HTTP status**, **selected headers**, and **content hashes**.
+- **Triage reporting**: generate a Markdown report that maps interesting statuses/paths to **ledger entry IDs** (useful for client deliverables and internal QA).
+- **Chain-of-custody**: verify the ledger hash chain with `corrosight status` before you ship a report.
+- **Optional LLM drafting** for narrative claims, still gated by `verify` + `export` discipline.
 
 ---
 
-## What is novel
+## What CorroSight is not
 
-1. **Hash-chained ledger**  
-   Each ingestion event hashes the prior row. Run `corrosight status` to verify the chain.
-
-2. **Ledger-linked claims**  
-   `claims.json` must reference **existing** `entry_id` values. Otherwise `verify` fails.
-
-3. **Export gate**  
-   `export` **refuses** to write `report.md` unless `verify` passes. Polished prose cannot bypass missing provenance.
-
-4. **`ingest` for offline / lab workflows**  
-   Hash and record a **local file** (great for training, air-gapped analysis, or when TLS is misconfigured).
+- Not a fully autonomous “AI hacker” framework.
+- Not a replacement for professional methodology, threat modeling, authenticated testing, or manual validation.
+- Not an exploitation engine (no built-in payload library, no automated exploitation chain).
 
 ---
 
@@ -89,82 +70,70 @@ pip install -e ".[dev]"
 
 ---
 
-## 5-minute tutorial (offline-safe)
+## Quick start: penetration test workflow
 
-From any empty working directory:
+**Only use this against systems you are authorized to test.**
 
 ```bash
 corrosight init
-corrosight ingest --file ./README.md --url file://README.md
+corrosight pentest scope --url https://your-authorized-target.example
+corrosight pentest paths --delay 0.2 --max-paths 30
+corrosight pentest report --out pentest_report.md
 corrosight status
-corrosight template --out claims.json
 ```
 
-Edit `claims.json`: set `ledger_refs` to an `entry_id` you see in `status`, and write a claim that is **actually supported** by that file.
+Notes:
+
+- `--delay` helps avoid hammering targets (and looks more professional in real engagements).
+- `--max-paths` caps work for quick scans; remove the cap when you intend full discovery.
+- `--wordlist /path/to/paths.txt` uses your own newline-delimited paths (defaults to a **small bundled** list).
+
+### Offline / lab workflows (artifacts without HTTPS)
+
+If TLS is broken on your workstation, you can still use the ledger discipline for **local** evidence:
 
 ```bash
-corrosight verify claims.json
-corrosight export claims.json --out report.md
+corrosight ingest --file ./response.html --url "file://response.html"
 ```
-
-Your project stores state under `./.corrosight/` (ledger + truncated artifact bytes). **Do not commit** `.corrosight/` to git.
 
 ---
 
 ## Command reference
 
+### Core
+
 | Command | Purpose |
 |--------|---------|
 | `corrosight init` | Create `./.corrosight/` and an empty `ledger.jsonl`. |
-| `corrosight ingest --file PATH [--url URI]` | Add a **local file** to the ledger (offline friendly). |
-| `corrosight fetch URL` | Fetch a remote URL over HTTPS (uses Mozilla CA bundle via `certifi`). |
-| `corrosight status` | Print recent rows and **verify** the hash chain. |
-| `corrosight template [--out FILE]` | Write a starter `claims.json`. |
+| `corrosight fetch URL` | `GET` a URL and append a ledger row (stores truncated body + metadata). |
+| `corrosight ingest --file PATH [--url URI]` | Hash and store a local file as a ledger artifact. |
+| `corrosight status` | Show recent ledger rows and verify the hash chain. |
+
+### Penetration testing helpers
+
+| Command | Purpose |
+|--------|---------|
+| `corrosight pentest scope --url BASE` | Save authorized scope (`pentest_scope.json`). |
+| `corrosight pentest paths ...` | Probe paths and record each response in the ledger. |
+| `corrosight pentest report --out FILE` | Generate a Markdown triage report from pentest ledger rows. |
+
+### Reporting / LLM (optional)
+
+| Command | Purpose |
+|--------|---------|
+| `corrosight template` | Write a starter `claims.json` for narrative reporting. |
 | `corrosight verify claims.json` | Ensure every claim cites real ledger IDs. |
-| `corrosight export claims.json [--out FILE]` | Write Markdown **only if** verification passes. |
-| `corrosight draft --instruction "..."` | Optional: ask OpenAI to draft `claims.json` (review + `verify`!). |
-
-Global flags: `corrosight --version`
+| `corrosight export claims.json` | Export verified narrative report to Markdown. |
+| `corrosight draft --instruction "..."` | Optional OpenAI draft of `claims.json` (review + verify). |
 
 ---
 
-## Workflow diagram
+## Evidence model (ledger + exports)
 
-```mermaid
-flowchart LR
-  A[init] --> B[ingest or fetch]
-  B --> L[Provenance Ledger]
-  L --> C[edit claims.json]
-  C --> V[verify]
-  V -->|pass| X[export report.md]
-  V -->|fail| C
-```
-
----
-
-## Screenshots
-
-Captured from a clean run using **`ingest`** (no network required). Regenerate anytime with `scripts/generate_readme_images.py` (see below).
-
-### `corrosight init`
-
-![corrosight init](docs/images/01-init.png)
-
-### `corrosight ingest` (local file into ledger)
-
-![corrosight ingest](docs/images/02-ingest.png)
-
-### `corrosight status` (table + chain check)
-
-![corrosight status](docs/images/03-status.png)
-
-### `corrosight verify`
-
-![corrosight verify](docs/images/04-verify.png)
-
-### `corrosight export`
-
-![corrosight export](docs/images/05-export.png)
+1. **Append-only ledger** (`./.corrosight/ledger.jsonl`): each ingestion hashes the previous row.
+2. **Artifacts** (`./.corrosight/artifacts/`): truncated bytes for audit and reproducibility.
+3. **Pentest rows** include structured metadata under `pentest` plus `http_status` and redacted `response_headers`.
+4. **Narrative exports** (`verify`/`export`) require explicit `ledger_refs` so prose cannot drift from evidence.
 
 ---
 
@@ -172,25 +141,45 @@ Captured from a clean run using **`ingest`** (no network required). Regenerate a
 
 ```bash
 export OPENAI_API_KEY="..."
-# optional: export CORROSIGHT_MODEL="gpt-4o-mini"
-corrosight draft --instruction "Propose only claims directly supported by the snippets; omit uncertainty."
+corrosight draft --instruction "Write conservative claims supported only by the provided snippets."
 ```
 
-You **must** manually review the draft, run `verify`, then `export`.
+Always review output, run `verify`, then `export`.
 
 ---
 
-## HTTPS fetching notes (macOS / TLS)
+## HTTPS / TLS notes (macOS)
 
-`fetch` uses `certifi` for CA certificates. If you still see `CERTIFICATE_VERIFY_FAILED` on macOS Python.org builds, run the **“Install Certificates.command”** that ships with that Python, **or** use `ingest` for local artifacts.
+`fetch` uses Mozilla CA certificates via `certifi`. If you still see `CERTIFICATE_VERIFY_FAILED` on some macOS Python.org installs, run the **“Install Certificates.command”** for that Python, or rely on `ingest` for local artifacts.
 
 ---
 
-## Ethics and data handling
+## Legal and ethics
 
-- Only `fetch` / `ingest` data you are **authorized** to collect and respect site policies and applicable law.
-- Truncated copies of fetched bytes are stored under `.corrosight/artifacts/` for audit and reproducibility.
-- Do not paste sensitive case material into third-party LLM APIs unless your policy allows it.
+- Use CorroSight **only on systems you are authorized** to test, with written permission when required.
+- Respect scope, rate limits, safe harbor rules, and local law.
+- Do not commit `.corrosight/` to git (it can contain sensitive response material).
+
+---
+
+## Screenshots
+
+The images below were generated from a clean local demo workflow (`init` → `ingest` → `status` → `verify` → `export`). Regenerate with:
+
+```bash
+pip install -e ".[dev]"
+python scripts/generate_readme_images.py --repo-root .
+```
+
+![corrosight init](docs/images/01-init.png)
+
+![corrosight ingest](docs/images/02-ingest.png)
+
+![corrosight status](docs/images/03-status.png)
+
+![corrosight verify](docs/images/04-verify.png)
+
+![corrosight export](docs/images/05-export.png)
 
 ---
 
@@ -200,21 +189,6 @@ You **must** manually review the draft, run `verify`, then `export`.
 pip install -e ".[dev]"
 pytest -q
 ```
-
-CI runs on pushes and PRs (GitHub Actions).
-
----
-
-## Regenerating README images
-
-Requires Pillow (included in `.[dev]`):
-
-```bash
-pip install -e ".[dev]"
-python scripts/generate_readme_images.py --repo-root .
-```
-
-Outputs PNGs under `docs/images/`.
 
 ---
 

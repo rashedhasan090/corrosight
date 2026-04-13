@@ -1,7 +1,7 @@
 [project]
 name = "corrosight"
-version = "0.1.0"
-description = "Evidence-first OSINT assistant with a hash-chained Provenance Ledger (not an autonomous pentest agent)."
+version = "0.2.0"
+description = "Evidence-first penetration testing assistant: recon, content discovery, and ledger-backed reporting."
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.11"
@@ -9,9 +9,12 @@ authors = [
   { name = "Md Rashedul Hasan", email = "mhasan6@nebraska.edu" },
 ]
 keywords = [
-  "osint",
+  "penetration-testing",
+  "security",
+  "reconnaissance",
+  "content-discovery",
   "provenance",
-  "open-source-intelligence",
+  "web-security",
   "llm",
   "verification",
   "chain-of-custody",

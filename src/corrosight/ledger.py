@@ -57,6 +57,7 @@ class ProvenanceLedger:
         url: str,
         body: bytes,
         max_store_bytes: int = 512_000,
+        extra_fields: dict[str, Any] | None = None,
     ) -> LedgerEntry:
         """Record a fetched artifact. Stores truncated body sidecar for audit (optional)."""
         entry_id = str(uuid.uuid4())
@@ -69,7 +70,7 @@ class ProvenanceLedger:
         body_record_path.parent.mkdir(parents=True, exist_ok=True)
         body_record_path.write_bytes(body[:max_store_bytes])
 
-        payload = {
+        payload: dict[str, Any] = {
             "entry_id": entry_id,
             "prev_hash": prev_hash,
             "url": url,
@@ -79,6 +80,12 @@ class ProvenanceLedger:
             "stored_bytes": min(len(body), max_store_bytes),
             "artifact_path": str(body_record_path.as_posix()),
         }
+        if extra_fields:
+            for k, v in extra_fields.items():
+                if k in payload:
+                    msg = f"extra_fields key '{k}' collides with reserved ledger field"
+                    raise ValueError(msg)
+                payload[k] = v
         entry_hash = _sha256_hex(_canonical_dumps(payload) + prev_hash.encode("utf-8"))
         row = {**payload, "entry_hash": entry_hash}
 

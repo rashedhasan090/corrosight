@@ -18,6 +18,13 @@ from corrosight.claims import (
 from corrosight.export_md import export_markdown
 from corrosight.fetch import fetch_url
 from corrosight.ledger import ProvenanceLedger
+from corrosight.pentest import (
+    build_pentest_markdown,
+    default_wordlist_lines,
+    load_scope,
+    probe_paths,
+    save_scope,
+)
 
 
 def _project_dir() -> Path:
@@ -64,7 +71,14 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     if res.error and not res.body:
         console.print(f"[red]Fetch failed:[/red] {res.error}")
         return 2
-    entry = ledger.append_artifact(url=res.url, body=res.body)
+    extra: dict[str, object] = {}
+    if res.status_code is not None:
+        extra["http_status"] = res.status_code
+    if res.headers:
+        extra["response_headers"] = res.headers
+    if res.error:
+        extra["fetch_error"] = res.error
+    entry = ledger.append_artifact(url=res.url, body=res.body, extra_fields=extra or None)
     console.print("[bold]Recorded ledger entry[/bold]")
     console.print_json(
         data={
@@ -146,6 +160,64 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pentest_scope(args: argparse.Namespace) -> int:
+    base = Path(args.project) if args.project else _project_dir()
+    doc = save_scope(base, args.url)
+    Console().print("[green]Saved pentest scope[/green]")
+    Console().print_json(data=doc)
+    return 0
+
+
+def cmd_pentest_paths(args: argparse.Namespace) -> int:
+    console = Console()
+    base = Path(args.project) if args.project else _project_dir()
+    ledger = ProvenanceLedger(base / "ledger.jsonl")
+    sc = load_scope(base)
+    base_url = str(sc["base_url"])
+    if args.wordlist:
+        paths = [
+            ln.strip()
+            for ln in Path(args.wordlist).read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        paths = [p if p.startswith("/") else "/" + p for p in paths]
+    else:
+        paths = default_wordlist_lines()
+
+    if args.max_paths > 0:
+        paths = paths[: args.max_paths]
+
+    console.print(f"[bold]Probing[/bold] {len(paths)} paths against {base_url}")
+    summaries = probe_paths(
+        project_dir=base,
+        ledger=ledger,
+        base_url=base_url,
+        paths=paths,
+        timeout=args.timeout,
+        max_bytes=args.max_bytes,
+        delay_s=args.delay,
+    )
+    t = Table(title="Recorded probes")
+    t.add_column("path")
+    t.add_column("status")
+    t.add_column("entry_id", overflow="fold")
+    for s in summaries:
+        t.add_row(s.get("path", ""), str(s.get("http_status", "")), s.get("entry_id", ""))
+    console.print(t)
+    console.print("[dim]Run `corrosight pentest report` to generate Markdown.[/dim]")
+    return 0
+
+
+def cmd_pentest_report(args: argparse.Namespace) -> int:
+    base = Path(args.project) if args.project else _project_dir()
+    ledger = ProvenanceLedger(base / "ledger.jsonl")
+    md = build_pentest_markdown(project_dir=base, ledger_rows=ledger.entries())
+    outp = Path(args.out)
+    outp.write_text(md, encoding="utf-8")
+    Console().print(f"[green]Wrote[/green] {outp}")
+    return 0
+
+
 def cmd_draft(args: argparse.Namespace) -> int:
     from corrosight.llm_draft import draft_claims_json
 
@@ -153,7 +225,7 @@ def cmd_draft(args: argparse.Namespace) -> int:
     ledger = ProvenanceLedger(base / "ledger.jsonl")
     rows = ledger.entries()
     if not rows:
-        Console().print("[red]Ledger empty. Run corrosight fetch first.[/red]")
+        Console().print("[red]Ledger empty. Run corrosight fetch / ingest / pentest paths first.[/red]")
         return 2
 
     allowed = [r["entry_id"] for r in rows if "entry_id" in r]
@@ -178,7 +250,10 @@ def cmd_draft(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="corrosight", description="Evidence-first OSINT with a Provenance Ledger.")
+    p = argparse.ArgumentParser(
+        prog="corrosight",
+        description="Evidence-first penetration testing assistant with a hash-chained Provenance Ledger.",
+    )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -235,6 +310,35 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--max-snippets", type=int, default=8)
     sp.add_argument("--project", type=str, default="")
     sp.set_defaults(func=cmd_draft)
+
+    pt = sub.add_parser(
+        "pentest",
+        help="Authorized web recon + content discovery (every response is ledgered)",
+    )
+    pt_sub = pt.add_subparsers(dest="pentest_cmd", required=True)
+
+    ps = pt_sub.add_parser("scope", help="Save an authorized target base URL for probing")
+    ps.add_argument("--url", required=True, help="Example: https://sub.example.com")
+    ps.add_argument("--project", type=str, default="")
+    ps.set_defaults(func=cmd_pentest_scope)
+
+    pp = pt_sub.add_parser("paths", help="GET common paths and record responses in the ledger")
+    pp.add_argument(
+        "--wordlist",
+        default="",
+        help="Path to newline-delimited paths (defaults to bundled list)",
+    )
+    pp.add_argument("--timeout", type=float, default=15.0)
+    pp.add_argument("--max-bytes", type=int, default=750_000)
+    pp.add_argument("--delay", type=float, default=0.0, help="Delay between requests (seconds)")
+    pp.add_argument("--max-paths", type=int, default=0, help="Cap number of paths (0 = no cap)")
+    pp.add_argument("--project", type=str, default="")
+    pp.set_defaults(func=cmd_pentest_paths)
+
+    pr = pt_sub.add_parser("report", help="Generate a Markdown triage report from pentest ledger rows")
+    pr.add_argument("--out", default="pentest_report.md")
+    pr.add_argument("--project", type=str, default="")
+    pr.set_defaults(func=cmd_pentest_report)
 
     return p
 
